@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Interactive SVG Drawing Tool</title>
+  <style>
+    :root{ --bg:#f7f9fb; --panel:#ffffff; --accent:#2563eb }
+    html,body{height:100%;margin:0;font-family:Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial}
+    .app{display:flex;flex-direction:column;height:100vh;background:var(--bg)}
+    .toolbar{display:flex;gap:10px;padding:12px;background:var(--panel);align-items:center;box-shadow:0 1px 0 rgba(0,0,0,0.05)}
+    .toolbar label{font-size:13px;color:#333}
+    .toolbar select,.toolbar input[type="color"],.toolbar input[type="number"],.toolbar button{padding:6px 8px;border-radius:6px;border:1px solid #e6e9ef;background:white}
+    .toolbar button{cursor:pointer}
+    .canvas-wrap{flex:1;padding:12px}
+    .canvas{width:100%;height:100%;border-radius:8px;background:white;box-shadow:0 6px 20px rgba(0,0,0,0.06);display:block}
+    .hint{font-size:13px;color:#666;margin-left:auto}
+    .status{font-size:13px;color:#444;margin-left:8px}
+    .small{font-size:12px;color:#555}
+    /* make UI responsive */
+    @media (max-width:720px){.toolbar{flex-wrap:wrap}}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="toolbar">
+      <label>Shape
+        <select id="shapeSelect">
+          <option value="rect">Rectangle</option>
+          <option value="line">Line</option>
+          <option value="ellipse">Ellipse</option>
+        </select>
+      </label>
+
+      <label>Stroke
+        <input id="strokeColor" type="color" value="#111827" />
+      </label>
+
+      <label>Stroke width
+        <input id="strokeWidth" type="number" min="1" max="30" value="2" style="width:72px" />
+      </label>
+
+      <label><input id="fillToggle" type="checkbox" /> Fill</label>
+      <label>Fill color
+        <input id="fillColor" type="color" value="#60a5fa" />
+      </label>
+
+      <button id="undoBtn">Undo</button>
+      <button id="clearBtn">Clear</button>
+
+      <div class="hint">Click + drag to draw. Release to finish.</div>
+      <div class="status small" id="coords">x: - , y: -</div>
+    </div>
+
+    <div class="canvas-wrap">
+      <!-- SVG drawing area -->
+      <svg id="svgCanvas" class="canvas" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid meet"></svg>
+    </div>
+  </div>
+
+  <script>
+    // Helper constants
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+
+    // UI elements
+    const svg = document.getElementById('svgCanvas');
+    const shapeSelect = document.getElementById('shapeSelect');
+    const strokeColor = document.getElementById('strokeColor');
+    const strokeWidth = document.getElementById('strokeWidth');
+    const fillToggle = document.getElementById('fillToggle');
+    const fillColor = document.getElementById('fillColor');
+    const undoBtn = document.getElementById('undoBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const coords = document.getElementById('coords');
+
+    // Drawing state
+    let isDrawing = false;
+    let start = { x: 0, y: 0 };
+    let currentElem = null;
+    const drawn = []; // stack of finalized shapes
+
+    // Convert window mouse event coordinates to SVG coordinates
+    function toSvgCoords(evt){
+      const rect = svg.getBoundingClientRect();
+      // map client coords to SVG viewBox coordinates
+      const viewBox = svg.viewBox.baseVal; // x,y,width,height
+      const scaleX = viewBox.width / rect.width;
+      const scaleY = viewBox.height / rect.height;
+      const x = (evt.clientX - rect.left) * scaleX + viewBox.x;
+      const y = (evt.clientY - rect.top) * scaleY + viewBox.y;
+      return { x, y };
+    }
+
+    function setAttrs(el, attrs){
+      for(const k in attrs) el.setAttribute(k, attrs[k]);
+    }
+
+    function createShape(type){
+      switch(type){
+        case 'rect': return document.createElementNS(SVG_NS, 'rect');
+        case 'line': return document.createElementNS(SVG_NS, 'line');
+        case 'ellipse': return document.createElementNS(SVG_NS, 'ellipse');
+        default: return document.createElementNS(SVG_NS, 'rect');
+      }
+    }
+
+    // Start drawing
+    svg.addEventListener('mousedown', (e) => {
+      if(e.button !== 0) return; // left click only
+      isDrawing = true;
+      const p = toSvgCoords(e);
+      start = p;
+
+      const type = shapeSelect.value;
+      currentElem = createShape(type);
+
+      // set common visual attrs
+      const stroke = strokeColor.value;
+      const sw = strokeWidth.value;
+      setAttrs(currentElem, {
+        stroke: stroke,
+        'stroke-width': sw,
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+        fill: fillToggle.checked ? fillColor.value : 'none'
+      });
+
+      // initial attributes depending on shape
+      if(type === 'rect'){
+        setAttrs(currentElem, { x: p.x, y: p.y, width: 0, height: 0 });
+      } else if(type === 'line'){
+        setAttrs(currentElem, { x1: p.x, y1: p.y, x2: p.x, y2: p.y });
+      } else if(type === 'ellipse'){
+        setAttrs(currentElem, { cx: p.x, cy: p.y, rx: 0, ry: 0 });
+      }
+
+      svg.appendChild(currentElem);
+    });
+
+    // Track mouse move
+    svg.addEventListener('mousemove', (e) => {
+      const p = toSvgCoords(e);
+      coords.textContent = `x: ${Math.round(p.x)}, y: ${Math.round(p.y)}`;
+      if(!isDrawing || !currentElem) return;
+      const type = shapeSelect.value;
+
+      if(type === 'rect'){
+        const x = Math.min(start.x, p.x);
+        const y = Math.min(start.y, p.y);
+        const w = Math.abs(p.x - start.x);
+        const h = Math.abs(p.y - start.y);
+        setAttrs(currentElem, { x, y, width: w, height: h });
+      } else if(type === 'line'){
+        setAttrs(currentElem, { x2: p.x, y2: p.y });
+      } else if(type === 'ellipse'){
+        const rx = Math.abs(p.x - start.x) / 2;
+        const ry = Math.abs(p.y - start.y) / 2;
+        const cx = (p.x + start.x) / 2;
+        const cy = (p.y + start.y) / 2;
+        setAttrs(currentElem, { cx, cy, rx, ry });
+      }
+    });
+
+    // Finish drawing
+    function finishDrawing(){
+      if(!isDrawing || !currentElem) return;
+      // push to stack
+      drawn.push(currentElem);
+      currentElem = null;
+      isDrawing = false;
+    }
+
+    svg.addEventListener('mouseup', (e) => {
+      finishDrawing();
+    });
+
+    // Also finish if mouse leaves svg (user releases outside)
+    window.addEventListener('mouseup', (e) => {
+      finishDrawing();
+    });
+
+    // Undo
+    undoBtn.addEventListener('click', () => {
+      if(drawn.length === 0) return;
+      const last = drawn.pop();
+      if(last && last.parentNode) last.parentNode.removeChild(last);
+    });
+
+    // Clear
+    clearBtn.addEventListener('click', () => {
+      // remove all child nodes
+      while(svg.lastChild) svg.removeChild(svg.lastChild);
+      drawn.length = 0;
+      currentElem = null;
+      isDrawing = false;
+    });
+
+    // When UI changes while drawing, update style of the in-progress element
+    [strokeColor, strokeWidth, fillColor, fillToggle].forEach(inp => {
+      inp.addEventListener('input', () => {
+        if(!currentElem) return;
+        currentElem.setAttribute('stroke', strokeColor.value);
+        currentElem.setAttribute('stroke-width', strokeWidth.value);
+        currentElem.setAttribute('fill', fillToggle.checked ? fillColor.value : 'none');
+      });
+    });
+
+    // Prevent drag-selection on page while drawing
+    svg.addEventListener('dragstart', (e) => e.preventDefault());
+
+    // Improve mobile experience: support touch events by mapping to mouse events
+    function touchToMouse(t){
+      return { clientX: t.touches ? t.touches[0].clientX : t.clientX, clientY: t.touches ? t.touches[0].clientY : t.clientY }; }
+
+    svg.addEventListener('touchstart', (ev) => { ev.preventDefault(); const m = touchToMouse(ev); svg.dispatchEvent(new MouseEvent('mousedown', m)); });
+    svg.addEventListener('touchmove', (ev) => { ev.preventDefault(); const m = touchToMouse(ev); svg.dispatchEvent(new MouseEvent('mousemove', m)); });
+    window.addEventListener('touchend', (ev) => { ev.preventDefault(); window.dispatchEvent(new MouseEvent('mouseup', {})); });
+
+    // Keyboard shortcuts: Delete/Backspace -> undo, Esc -> cancel active draw
+    window.addEventListener('keydown', (e) => {
+      if(e.key === 'Delete' || e.key === 'Backspace'){ e.preventDefault(); undoBtn.click(); }
+      if(e.key === 'Escape'){ if(isDrawing && currentElem){ currentElem.remove(); currentElem = null; isDrawing=false; } }
+    });
+
+    // Make canvas responsive: keep viewBox aspect ratio but allow user to resize container
+    // (the svg already uses preserveAspectRatio so coordinates mapping works)
+
+    // Optional: preload a faint grid to help user
+    (function drawGrid(){
+      const grid = document.createElementNS(SVG_NS, 'g');
+      grid.setAttribute('opacity', 0.06);
+      const step = 50; // pixels in viewBox space
+      const vb = svg.viewBox.baseVal;
+      for(let x = vb.x; x <= vb.x + vb.width; x += step){
+        const ln = document.createElementNS(SVG_NS, 'line');
+        setAttrs(ln, { x1: x, y1: vb.y, x2: x, y2: vb.y + vb.height, 'stroke-width': 1, stroke: '#000' });
+        grid.appendChild(ln);
+      }
+      for(let y = vb.y; y <= vb.y + vb.height; y += step){
+        const ln = document.createElementNS(SVG_NS, 'line');
+        setAttrs(ln, { x1: vb.x, y1: y, x2: vb.x + vb.width, y2: y, 'stroke-width': 1, stroke: '#000' });
+        grid.appendChild(ln);
+      }
+      svg.appendChild(grid);
+    })();
+
+  </script>
+</body>
+</html>
